@@ -17,12 +17,18 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     private static final String TM_SERVICE = "de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalMode";
     private static final int LOG_INFO = 1000000;
     private static final int MAX_STEPS = 5;
+    private static final long DOUBLE_PRESS_WINDOW_MS = 400;
     private static final long SEEK_REPLY_DELAY_MS = 200;
     private static final int SWITCH_SOURCE_FAILED = 1;
 
     private final ITerminalLogger logger;
     private final IServiceManager serviceManager;
     private final IPlayerModificationListener player;
+    private final Object skipLock = new Object();
+    private final Object playerLock = new Object();
+    private boolean pendingForward = false;
+    private int pendingGeneration = 0;
+    private long pendingSinceMs = 0;
 
     public DiamondCarPlaySkip(ITerminalLogger logger, IServiceManager serviceManager,
                               IPlayerModificationListener player) {
@@ -32,27 +38,134 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     }
 
     public void skip(int count) {
-        boolean ok = false;
         try {
-            boolean forward = count >= 0;
-            int steps = count < 0 ? -count : count;
-            if (steps == 0) {
-                steps = 1;
+            log(this.logger, concat("cluster skip received, count=", count));
+            if (count == 0 || count == 1) {
+                boolean doublePress = false;
+                int generation = 0;
+                long elapsedMs = 0;
+                long now = System.currentTimeMillis();
+                synchronized (this.skipLock) {
+                    if (this.pendingForward) {
+                        this.pendingForward = false;
+                        this.pendingGeneration++;
+                        elapsedMs = now - this.pendingSinceMs;
+                        this.skipLock.notifyAll();
+                        doublePress = true;
+                    } else {
+                        this.pendingForward = true;
+                        this.pendingGeneration++;
+                        this.pendingSinceMs = now;
+                        generation = this.pendingGeneration;
+                    }
+                }
+                if (doublePress) {
+                    log(this.logger, concatLong("double press detected, elapsedMs=", elapsedMs));
+                    boolean ok = sendSkip(false, 1);
+                    reportSkipResult(ok);
+                } else {
+                    boolean timerStarted = false;
+                    try {
+                        startForwardTimer(generation, now);
+                        timerStarted = true;
+                    } catch (Throwable t) {
+                        log(this.logger, concat("double press timer failed, skipping forward immediately: ", t));
+                        cancelPendingSkip();
+                    }
+                    if (timerStarted) {
+                        reportSkipResult(true);
+                    } else {
+                        boolean ok = sendSkip(true, 1);
+                        reportSkipResult(ok);
+                    }
+                }
+                return;
             }
+
+            cancelPendingSkip();
+            boolean forward = count >= 0;
+            int steps = count == Integer.MIN_VALUE ? MAX_STEPS : (count < 0 ? -count : count);
             if (steps > MAX_STEPS) {
                 steps = MAX_STEPS;
             }
-            log(this.logger, concat("cluster skip received, count=", count));
-            for (int i = 0; i < steps; i++) {
-                this.player.skipButton(forward, false);
-                this.player.skipButton(forward, true);
+            boolean ok = sendSkip(forward, steps);
+            reportSkipResult(ok);
+        } catch (Throwable t) {
+            log(this.logger, concat("skip handler error: ", t));
+            reportSkipResult(false);
+        }
+    }
+
+    private void startForwardTimer(final int generation, final long start) {
+        final long deadline = start + DOUBLE_PRESS_WINDOW_MS;
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    boolean shouldFire = false;
+                    synchronized (skipLock) {
+                        while (pendingForward && pendingGeneration == generation) {
+                            long now = System.currentTimeMillis();
+                            long remaining = now < start ? 0 : deadline - now;
+                            if (remaining <= 0) {
+                                pendingForward = false;
+                                pendingGeneration++;
+                                shouldFire = true;
+                                break;
+                            }
+                            try {
+                                skipLock.wait(remaining);
+                            } catch (InterruptedException e) {
+                                if (pendingForward && pendingGeneration == generation) {
+                                    pendingForward = false;
+                                    pendingGeneration++;
+                                }
+                                log(logger, "double press timer interrupted, pending skip cancelled");
+                                break;
+                            }
+                        }
+                    }
+                    if (shouldFire) {
+                        sendSkip(true, 1);
+                    }
+                } catch (Throwable t) {
+                    synchronized (skipLock) {
+                        if (pendingForward && pendingGeneration == generation) {
+                            pendingForward = false;
+                            pendingGeneration++;
+                        }
+                    }
+                    log(logger, concat("double press timer error: ", t));
+                }
+            }
+        }, "DiamondCarPlaySkip-doublepress");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void cancelPendingSkip() {
+        synchronized (this.skipLock) {
+            if (this.pendingForward) {
+                this.pendingForward = false;
+                this.pendingGeneration++;
+                this.skipLock.notifyAll();
+            }
+        }
+    }
+
+    private boolean sendSkip(boolean forward, int steps) {
+        try {
+            synchronized (this.playerLock) {
+                for (int i = 0; i < steps; i++) {
+                    this.player.skipButton(forward, false);
+                    this.player.skipButton(forward, true);
+                }
             }
             log(this.logger, forward ? "sent CarPlay skip forward" : "sent CarPlay skip backward");
-            ok = true;
+            return true;
         } catch (Throwable t) {
             log(this.logger, concat("skip failed: ", t));
+            return false;
         }
-        reportSkipResult(ok);
     }
 
     private void reportSkipResult(final boolean ok) {
@@ -92,6 +205,7 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     }
 
     public void startSeek(int direction) {
+        cancelPendingSkip();
         log(this.logger, concat("startSeek not supported for CarPlay, reporting seek stopped: ", direction));
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -162,6 +276,7 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     }
 
     public void switchSource(int sourceType, int slot, int partition) {
+        cancelPendingSkip();
         log(this.logger, concat("switchSource not supported for CarPlay, reporting failure: ", sourceType));
         withClusterService(new ClusterCall() {
             public void call(Object service) {
@@ -234,6 +349,12 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     }
 
     static String concat(String text, int value) {
+        StringBuffer sb = new StringBuffer(text);
+        sb.append(value);
+        return sb.toString();
+    }
+
+    static String concatLong(String text, long value) {
         StringBuffer sb = new StringBuffer(text);
         sb.append(value);
         return sb.toString();

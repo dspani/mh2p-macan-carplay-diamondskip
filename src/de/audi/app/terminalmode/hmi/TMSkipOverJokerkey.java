@@ -22,6 +22,7 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
     private final IPlayerModificationListener playerModificationListener;
     private volatile IServiceTracker jokerKeyApiTracker;
     private volatile ServiceRegistration diamondRegistration;
+    private volatile DiamondCarPlaySkip diamondHandler;
 
     public TMSkipOverJokerkey(ITerminalLogger logger, IServiceManager serviceManager,
                               ISmartphoneProperties smartphoneProperties,
@@ -131,10 +132,12 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
             Class listenerClass = Class.forName(REGISTER_AS);
             DiamondCarPlaySkip handler = new DiamondCarPlaySkip(this.logger, this.serviceManager,
                     this.playerModificationListener);
+            this.diamondHandler = handler;
             this.diamondRegistration = this.serviceManager.registerService(listenerClass, handler,
                     IServiceManager.EMPTY_PARAMETERS);
             DiamondCarPlaySkip.log(this.logger, "registered CarPlay cluster skip handler");
         } catch (Throwable t) {
+            this.diamondHandler = null;
             this.diamondRegistration = null;
             DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("registration failed: ", t));
         }
@@ -148,7 +151,16 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
             }
         } catch (Throwable t) {
             DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("unregister failed: ", t));
+        } finally {
+            try {
+                if (this.diamondHandler != null) {
+                    this.diamondHandler.cancelPendingSkip();
+                }
+            } catch (Throwable t) {
+                DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("cancelling pending skip failed: ", t));
+            }
+            this.diamondHandler = null;
+            this.diamondRegistration = null;
         }
-        this.diamondRegistration = null;
     }
 }
