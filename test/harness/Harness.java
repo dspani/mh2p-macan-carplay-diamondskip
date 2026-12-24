@@ -1,4 +1,6 @@
+import java.io.*;
 import java.lang.reflect.*;
+import java.nio.file.*;
 import java.util.*;
 
 public class Harness {
@@ -40,6 +42,13 @@ public class Harness {
         Object logger = proxy("de.audi.app.terminalmode.ITerminalLogger", (p, m, args) -> null);
         Object props = proxy("de.audi.app.terminalmode.smartphone.ISmartphoneProperties", (p, m, args) -> null);
 
+        Path debugDir = Files.createTempDirectory("diamondskip-harness-");
+        Path debugLog = debugDir.resolve("diamondskip_debug.log");
+        Files.createFile(debugLog);
+        Field debugMountsField = c("de.audi.app.terminalmode.hmi.DiamondCarPlaySkip").getDeclaredField("debugMounts");
+        debugMountsField.setAccessible(true);
+        debugMountsField.set(null, new String[] { debugDir.toString() });
+
         Class<?> hook = c("de.audi.app.terminalmode.hmi.TMSkipOverJokerkey");
         System.out.println("hook loaded from: " + hook.getProtectionDomain().getCodeSource().getLocation());
         Object h = hook.getConstructor(c("de.audi.app.terminalmode.ITerminalLogger"), c("de.audi.app.terminalmode.osgi.IServiceManager"),
@@ -47,17 +56,27 @@ public class Harness {
                 .newInstance(logger, sm, props, player);
         hook.getMethod("init").invoke(h);
         Method skip = registered.getClass().getMethod("skip", int.class);
-        calls.add("--- cluster sends single skip(1), forward expected ~400ms later"); skip.invoke(registered, 1);
+        calls.add("--- cluster sends single skip(1), forward expected ~700ms later"); skip.invoke(registered, 1);
         calls.add("    (immediately after single skip(1) returned)");
-        Thread.sleep(500);
-        calls.add("--- cluster sends double skip(1) within 150ms, backward expected immediately on 2nd press");
+        Thread.sleep(850);
+        calls.add("--- cluster sends relaxed double skip(1) 450ms apart, backward expected immediately on 2nd press");
         skip.invoke(registered, 1);
-        Thread.sleep(150);
+        Thread.sleep(450);
         skip.invoke(registered, 1);
-        Thread.sleep(500);
+        Thread.sleep(850);
+        calls.add("--- cluster sends triple skip(1) (200ms, 200ms), backward on 2nd + 3rd ignored by 500ms cooldown");
+        skip.invoke(registered, 1);
+        Thread.sleep(200);
+        skip.invoke(registered, 1);
+        Thread.sleep(200);
+        skip.invoke(registered, 1);
+        Thread.sleep(850);
+        calls.add("--- cluster sends coalesced skip(2), backward expected immediately");
+        skip.invoke(registered, 2);
+        Thread.sleep(550);
         calls.add("--- cluster sends skip(-1)"); skip.invoke(registered, -1);
-        calls.add("--- cluster sends skip(0), forward expected ~400ms later"); skip.invoke(registered, 0);
-        Thread.sleep(500);
+        calls.add("--- cluster sends skip(0), forward expected ~700ms later"); skip.invoke(registered, 0);
+        Thread.sleep(850);
         calls.add("--- cluster sends switchSource"); registered.getClass().getMethod("switchSource", int.class, int.class, int.class).invoke(registered, 1, 2, 3);
         calls.add("--- cluster sends cancelSeek"); registered.getClass().getMethod("cancelSeek").invoke(registered);
         calls.add("--- cluster sends setActiveSourceState(2,0)"); registered.getClass().getMethod("setActiveSourceState", int.class, int.class).invoke(registered, 2, 0);
@@ -66,7 +85,15 @@ public class Harness {
         calls.add("--- cluster sends startSeek(0), reply expected ~200ms later"); registered.getClass().getMethod("startSeek", int.class).invoke(registered, 0);
         calls.add("    (immediately after startSeek returned)");
         Thread.sleep(500);
+        calls.add("--- cluster sends skip(1) then deinit() 100ms later, pending forward must be cancelled");
+        skip.invoke(registered, 1);
+        Thread.sleep(100);
         hook.getMethod("deinit").invoke(h);
+        Thread.sleep(850);
         for (String s : calls) System.out.println(s);
+        System.out.println("=== SD card debug log output ===");
+        System.out.print(new String(Files.readAllBytes(debugLog), "UTF-8"));
+        Files.deleteIfExists(debugLog);
+        Files.deleteIfExists(debugDir);
     }
 }

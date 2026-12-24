@@ -132,11 +132,15 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
             Class listenerClass = Class.forName(REGISTER_AS);
             DiamondCarPlaySkip handler = new DiamondCarPlaySkip(this.logger, this.serviceManager,
                     this.playerModificationListener);
+            handler.start();
             this.diamondHandler = handler;
             this.diamondRegistration = this.serviceManager.registerService(listenerClass, handler,
                     IServiceManager.EMPTY_PARAMETERS);
             DiamondCarPlaySkip.log(this.logger, "registered CarPlay cluster skip handler");
         } catch (Throwable t) {
+            if (this.diamondHandler != null) {
+                this.diamondHandler.shutdown();
+            }
             this.diamondHandler = null;
             this.diamondRegistration = null;
             DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("registration failed: ", t));
@@ -154,10 +158,10 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
         } finally {
             try {
                 if (this.diamondHandler != null) {
-                    this.diamondHandler.cancelPendingSkip();
+                    this.diamondHandler.shutdown();
                 }
             } catch (Throwable t) {
-                DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("cancelling pending skip failed: ", t));
+                DiamondCarPlaySkip.log(this.logger, DiamondCarPlaySkip.concat("shutting down skip handler failed: ", t));
             }
             this.diamondHandler = null;
             this.diamondRegistration = null;
