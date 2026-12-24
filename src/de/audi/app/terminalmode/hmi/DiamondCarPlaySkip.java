@@ -19,7 +19,7 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     private static final String TM_SERVICE = "de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalMode";
     private static final int LOG_INFO = 1000000;
     private static final int MAX_STEPS = 5;
-    private static final long DOUBLE_PRESS_WINDOW_MS = 700;
+    private static final long DOUBLE_PRESS_WINDOW_MS = 500;
     private static final long BACKWARD_COOLDOWN_MS = 500;
     private static final long SEEK_REPLY_DELAY_MS = 200;
     private static final int SWITCH_SOURCE_FAILED = 1;
