@@ -218,7 +218,7 @@ That said, this is unofficial software. It may come up in a warranty conversatio
 
 ## Limitations
 
-- **Skip forward only.** The diamond button set to *Next track* only sends "next". There's no way to go back a track with it.
+- **Double-press to skip backward.** Press once to skip to the next track (~500 ms delay while waiting for a second press), or double-press within 500 ms to skip backward (restart track / previous track). Because the instrument cluster enforces a ~250 ms cooldown between button events, use a brief pause between the two presses rather than mashing rapidly. A 500 ms cooldown after skipping backward prevents a stray extra press from immediately skipping forward.
 - **No press-and-hold to fast-forward.**
 - **Two tested PCM software versions.** Only 2656 and 2648 have been tested. Other versions install with a warning and are at your own risk.
 - **Dealer updates.** A PCM software update at the dealer may remove the mod or change the code it relies on. Reinstalling on the new version counts as an untested version.
@@ -246,7 +246,7 @@ DiamondSkip registers the missing handler. When the cluster's skip command arriv
 
 - **Compatibility self-check:** before the handler is registered, it uses reflection to confirm that Porsche's two listener interfaces contain only methods the handler implements, with matching parameters and return types, and that the CarPlay player and cluster audio service still have the methods it calls. If anything differs, it isn't registered and the reason is logged.
 
-- **Skip:** when the cluster asks for a skip, it works out the direction from the sign of the count (the diamond button set to *Next track* always sends forward), clamps the number of steps between one and five, and for each step sends a press followed by a release to the CarPlay player. It then looks up the cluster's CarPlay audio service and reports the result, so the cluster isn't left waiting.
+- **Skip:** when the cluster sends a single forward skip (`count` of 0 or 1), the handler immediately reports success back to the cluster and arms a reusable 500 ms timer. If a second press arrives before the timer expires, the pending forward skip is cancelled, a single backward press/release is sent immediately to the CarPlay player, and a 500 ms post-backward cooldown ignores any stray follow-up press. If no second press arrives, a single forward press/release is sent when the timer expires. Multi-step or negative counts (`count > 1` or `count < 0`) cancel any pending timer, clamp steps between one and five, and execute immediately.
 - **Other requests:** the same interfaces include other requests the cluster might send, such as seeking, changing source or selecting list entries. CarPlay doesn't support those through this path, so the handler gives the cluster a proper answer instead of silence:
   - Seek requests get a "seek stopped" status (sent shortly after the request, so the cluster sees the request acknowledged and then finished).
   - Source-switch requests get a "not possible" result.

@@ -1,6 +1,4 @@
-import java.io.*;
 import java.lang.reflect.*;
-import java.nio.file.*;
 import java.util.*;
 
 public class Harness {
@@ -42,13 +40,6 @@ public class Harness {
         Object logger = proxy("de.audi.app.terminalmode.ITerminalLogger", (p, m, args) -> null);
         Object props = proxy("de.audi.app.terminalmode.smartphone.ISmartphoneProperties", (p, m, args) -> null);
 
-        Path debugDir = Files.createTempDirectory("diamondskip-harness-");
-        Path debugLog = debugDir.resolve("diamondskip_debug.log");
-        Files.createFile(debugLog);
-        Field debugMountsField = c("de.audi.app.terminalmode.hmi.DiamondCarPlaySkip").getDeclaredField("debugMounts");
-        debugMountsField.setAccessible(true);
-        debugMountsField.set(null, new String[] { debugDir.toString() });
-
         Class<?> hook = c("de.audi.app.terminalmode.hmi.TMSkipOverJokerkey");
         System.out.println("hook loaded from: " + hook.getProtectionDomain().getCodeSource().getLocation());
         Object h = hook.getConstructor(c("de.audi.app.terminalmode.ITerminalLogger"), c("de.audi.app.terminalmode.osgi.IServiceManager"),
@@ -71,9 +62,6 @@ public class Harness {
         Thread.sleep(200);
         skip.invoke(registered, 1);
         Thread.sleep(650);
-        calls.add("--- cluster sends coalesced skip(2), backward expected immediately");
-        skip.invoke(registered, 2);
-        Thread.sleep(550);
         calls.add("--- cluster sends skip(-1)"); skip.invoke(registered, -1);
         calls.add("--- cluster sends skip(0), forward expected ~500ms later"); skip.invoke(registered, 0);
         Thread.sleep(650);
@@ -89,11 +77,7 @@ public class Harness {
         skip.invoke(registered, 1);
         Thread.sleep(100);
         hook.getMethod("deinit").invoke(h);
-        Thread.sleep(850);
+        Thread.sleep(650);
         for (String s : calls) System.out.println(s);
-        System.out.println("=== SD card debug log output ===");
-        System.out.print(new String(Files.readAllBytes(debugLog), "UTF-8"));
-        Files.deleteIfExists(debugLog);
-        Files.deleteIfExists(debugDir);
     }
 }

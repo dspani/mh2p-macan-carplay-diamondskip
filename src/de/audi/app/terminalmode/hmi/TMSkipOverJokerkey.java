@@ -132,8 +132,8 @@ public class TMSkipOverJokerkey implements ITerminalModeComponent {
             Class listenerClass = Class.forName(REGISTER_AS);
             DiamondCarPlaySkip handler = new DiamondCarPlaySkip(this.logger, this.serviceManager,
                     this.playerModificationListener);
-            handler.start();
             this.diamondHandler = handler;
+            handler.start();
             this.diamondRegistration = this.serviceManager.registerService(listenerClass, handler,
                     IServiceManager.EMPTY_PARAMETERS);
             DiamondCarPlaySkip.log(this.logger, "registered CarPlay cluster skip handler");

@@ -7,8 +7,6 @@ import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceAudio;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalModeListener;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceToneListener;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPSourceChangeService;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import org.osgi.framework.ServiceReference;
@@ -23,18 +21,6 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     private static final long BACKWARD_COOLDOWN_MS = 500;
     private static final long SEEK_REPLY_DELAY_MS = 200;
     private static final int SWITCH_SOURCE_FAILED = 1;
-    private static final String DEBUG_LOG_FILENAME = "diamondskip_debug.log";
-    private static final long MAX_DEBUG_LOG_BYTES = 1048576L;
-    private static final int FILE_LOG_QUEUE_SIZE = 64;
-    static String[] debugMounts = new String[] {
-        "/fs/sda0", "/fs/sdb0", "/fs/usb0_0", "/fs/usb1_0"
-    };
-    private static final Object fileLogLock = new Object();
-    private static final String[] fileLogQueue = new String[FILE_LOG_QUEUE_SIZE];
-    private static int fileLogHead = 0;
-    private static int fileLogCount = 0;
-    private static long lastLogTimeMs = 0L;
-    private static Thread fileLogThread = null;
 
     private final ITerminalLogger logger;
     private final IServiceManager serviceManager;
@@ -72,35 +58,23 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
     public void skip(int count) {
         try {
             log(this.logger, concat("cluster skip received, count=", count));
-            if (count == 0 || count == 1 || count == 2) {
+            if (count == 0 || count == 1) {
                 boolean doublePress = false;
-                boolean coalesced = false;
                 int generation = 0;
                 long elapsedMs = 0;
                 long cooldownRemaining = 0;
                 long now = System.currentTimeMillis();
                 synchronized (this.skipLock) {
                     if (this.cooldownUntilMs > 0) {
-                        if (now < this.cooldownStartMs) {
+                        if (now < this.cooldownStartMs || now >= this.cooldownUntilMs) {
                             this.cooldownStartMs = 0;
                             this.cooldownUntilMs = 0;
-                        } else if (now < this.cooldownUntilMs) {
-                            cooldownRemaining = this.cooldownUntilMs - now;
                         } else {
-                            this.cooldownStartMs = 0;
-                            this.cooldownUntilMs = 0;
+                            cooldownRemaining = this.cooldownUntilMs - now;
                         }
                     }
                     if (cooldownRemaining == 0) {
-                        if (count == 2) {
-                            this.pendingForward = false;
-                            this.pendingArmed = false;
-                            this.pendingGeneration++;
-                            this.cooldownStartMs = now;
-                            this.cooldownUntilMs = now + BACKWARD_COOLDOWN_MS;
-                            this.skipLock.notifyAll();
-                            coalesced = true;
-                        } else if (this.pendingForward) {
+                        if (this.pendingForward) {
                             this.pendingForward = false;
                             this.pendingArmed = false;
                             this.pendingGeneration++;
@@ -121,12 +95,6 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
                 if (cooldownRemaining > 0) {
                     log(this.logger, concatLong("skip ignored during backward cooldown, remainingMs=", cooldownRemaining));
                     reportSkipResult(true);
-                    return;
-                }
-                if (coalesced) {
-                    log(this.logger, "coalesced double press (count=2), skipping backward");
-                    boolean ok = sendSkip(false, 1);
-                    reportSkipResult(ok);
                     return;
                 }
                 if (doublePress) {
@@ -507,118 +475,5 @@ public class DiamondCarPlaySkip implements CombiBAPServiceTerminalModeListener, 
             logger.hmi().log(LOG_INFO, sb.toString());
         } catch (Throwable t) {
         }
-        enqueueFileLog(message);
-    }
-
-    private static void enqueueFileLog(String message) {
-        try {
-            long now = System.currentTimeMillis();
-            synchronized (fileLogLock) {
-                long delta = lastLogTimeMs == 0L ? 0L : (now - lastLogTimeMs);
-                lastLogTimeMs = now;
-
-                StringBuffer line = new StringBuffer();
-                line.append(now);
-                line.append(" (+");
-                line.append(delta);
-                line.append("ms) ");
-                line.append(PREFIX);
-                line.append(message);
-                line.append('\n');
-
-                if (fileLogCount == FILE_LOG_QUEUE_SIZE) {
-                    fileLogHead = (fileLogHead + 1) % FILE_LOG_QUEUE_SIZE;
-                    fileLogCount--;
-                }
-                int tail = (fileLogHead + fileLogCount) % FILE_LOG_QUEUE_SIZE;
-                fileLogQueue[tail] = line.toString();
-                fileLogCount++;
-
-                if (fileLogThread == null || !fileLogThread.isAlive()) {
-                    Thread t = new Thread(new Runnable() {
-                        public void run() {
-                            fileLogLoop();
-                        }
-                    }, "DiamondCarPlaySkip-filelog");
-                    t.setDaemon(true);
-                    t.start();
-                    fileLogThread = t;
-                }
-                fileLogLock.notifyAll();
-            }
-        } catch (Throwable t) {
-        }
-    }
-
-    private static void fileLogLoop() {
-        try {
-            while (true) {
-                StringBuffer batch = new StringBuffer();
-                synchronized (fileLogLock) {
-                    while (fileLogCount == 0) {
-                        try {
-                            fileLogLock.wait();
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                    }
-                    while (fileLogCount > 0) {
-                        batch.append(fileLogQueue[fileLogHead]);
-                        fileLogQueue[fileLogHead] = null;
-                        fileLogHead = (fileLogHead + 1) % FILE_LOG_QUEUE_SIZE;
-                        fileLogCount--;
-                    }
-                }
-                writeDebugLog(batch.toString());
-            }
-        } catch (Throwable t) {
-        } finally {
-            synchronized (fileLogLock) {
-                if (fileLogThread == Thread.currentThread()) {
-                    fileLogThread = null;
-                }
-            }
-        }
-    }
-
-    private static void writeDebugLog(String text) {
-        FileOutputStream out = null;
-        try {
-            File target = findDebugLogFile();
-            if (target == null) {
-                return;
-            }
-            if (target.length() >= MAX_DEBUG_LOG_BYTES) {
-                return;
-            }
-            out = new FileOutputStream(target.getPath(), true);
-            out.write(text.getBytes("UTF-8"));
-            out.flush();
-        } catch (Throwable t) {
-        } finally {
-            if (out != null) {
-                try {
-                    out.close();
-                } catch (Throwable t) {
-                }
-            }
-        }
-    }
-
-    private static File findDebugLogFile() {
-        String[] mounts = debugMounts;
-        if (mounts == null) {
-            return null;
-        }
-        for (int i = 0; i < mounts.length; i++) {
-            try {
-                File f = new File(mounts[i], DEBUG_LOG_FILENAME);
-                if (f.isFile()) {
-                    return f;
-                }
-            } catch (Throwable t) {
-            }
-        }
-        return null;
     }
 }
